@@ -27,7 +27,8 @@ if [ "${RUN_ON_STARTUP:-false}" = "true" ]; then
     if [ "$STARTUP_RC" -eq 0 ]; then
         echo "=> Immediate run completed."
     else
-        echo "=> Immediate run failed (see above). Continuing."
+        # Supercronic did not start this run, so Sentry does not hear about it (Healthchecks does)
+        echo "=> Immediate run failed (see above). Not reported to Sentry. Continuing."
     fi
 fi
 
@@ -39,8 +40,10 @@ if [ -n "$CRON_SCHEDULE" ]; then
         echo "=> SENTRY_DSN detected: Job failures will be reported to Sentry"
     fi
 
-    if [ -n "$HC_PING_URL" ] || [ -n "$HC_PING_URL_FILE" ]; then
+    if [ -n "$HC_PING_URL" ] || { [ -n "$HC_PING_URL_FILE" ] && [ -f "$HC_PING_URL_FILE" ] && [ -r "$HC_PING_URL_FILE" ]; }; then
         echo "=> Healthchecks ping URL detected: each run pings start, success or fail"
+    elif [ -n "$HC_PING_URL_FILE" ]; then
+        echo "=> WARNING: HC_PING_URL_FILE is set, but $HC_PING_URL_FILE is missing or unreadable: no Healthchecks pings"
     fi
 
     echo "=> Starting in daemon mode using Supercronic..."

@@ -11,8 +11,11 @@ BACKUP_ROOT="/backups"
 # `docker exec ... /app/backup.sh` (which does not inherit the entrypoint's exports) gets it too.
 load_file_var() {
     local var="$1" file_var="${1}_FILE"
-    if [ -n "${!file_var}" ] && [ -f "${!file_var}" ]; then
+    [ -n "${!file_var}" ] || return 0
+    if [ -f "${!file_var}" ] && [ -r "${!file_var}" ]; then
         export "$var"="$(cat "${!file_var}")"
+    else
+        echo "⚠️  ${file_var} is set, but ${!file_var} is missing or unreadable: ${var} not loaded"
     fi
 }
 load_file_var BACKUP_PASSWORD
@@ -29,10 +32,15 @@ KEEP_MONTHS=${KEEP_MONTHS:-6}
 
 # Healthchecks.io (or self-hosted Healthchecks) ping. Optional; a failed ping never fails the
 # backup. The URL is a secret (anyone with it can fake a success), so it is never printed.
+# The suffix (/start, /fail) goes before any query string: a slug URL such as
+# https://hc-ping.com/<key>/<slug>?create=1 must become .../<slug>/fail?create=1, not
+# ...?create=1/fail, which Healthchecks takes as a success ping.
 hc_ping() {
     [ -n "$HC_PING_URL" ] || return 0
-    local suffix="$1" body="$2"
-    curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" "${HC_PING_URL%/}${suffix}" ||
+    local suffix="$1" body="$2" base query
+    base="${HC_PING_URL%%\?*}"
+    query="${HC_PING_URL:${#base}}"
+    curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" "${base%/}${suffix}${query}" ||
         echo "⚠️  Healthchecks ping${suffix:- (success)} failed"
 }
 
@@ -117,7 +125,11 @@ echo "=================================================================="
     # Pull the files. A non-zero exit can leave a truncated file: then nothing that arrived counts.
     scp "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}:${BKP_NAME}.*" "$DEST_DIR/"
     SCP_RC=$?
+    DISCARDED=()
     if [ "$SCP_RC" -ne 0 ]; then
+        for EXT in backup rsc; do
+            [ -f "${DEST_DIR}/${BKP_NAME}.${EXT}" ] && DISCARDED+=(".${EXT}")
+        done
         rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc"
     fi
 
@@ -150,8 +162,10 @@ echo "=================================================================="
     rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc" "${DEST_DIR}/${BKP_NAME}_router_pass.txt"
     ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/file remove [find name~\"${BKP_NAME}\"]" >/dev/null 2>&1
 
-    # Partial archives: only the newest KEEP_LAST_N stay
-    ls -1t "$DEST_DIR"/*_partial.7z 2>/dev/null | tail -n +$((KEEP_LAST_N + 1)) | while read -r FILE; do rm -f "$FILE"; done
+    # Partial archives: only the newest KEEP_LAST_N stay, and at least one, so KEEP_LAST_N=0
+    # never deletes the partial this run just wrote
+    KEEP_PARTIALS=$(( KEEP_LAST_N > 0 ? KEEP_LAST_N : 1 ))
+    ls -1t "$DEST_DIR"/*_partial.7z 2>/dev/null | tail -n +$((KEEP_PARTIALS + 1)) | while read -r FILE; do rm -f "$FILE"; done
 
     if [ "$PACKED" = true ] && [ ${#MISSING[@]} -eq 0 ]; then
         # GFS Retention over the complete archives only (partials never take their slots)
@@ -178,7 +192,13 @@ echo "=================================================================="
             echo "❌ ERROR: Failed to generate, download or pack files for $R_HOST."
         fi
         # What the router or ssh said. RouterOS may print an error and still exit 0.
-        [ "$SCP_RC" -ne 0 ] && echo "   download: scp exit ${SCP_RC} (files that arrived were discarded)"
+        if [ "$SCP_RC" -ne 0 ]; then
+            if [ ${#DISCARDED[@]} -gt 0 ]; then
+                echo "   download: scp exit ${SCP_RC} (discarded what arrived: ${DISCARDED[*]})"
+            else
+                echo "   download: scp exit ${SCP_RC} (nothing arrived)"
+            fi
+        fi
         if [[ " ${MISSING[*]} " == *" .backup "* ]]; then
             echo "   backup save: ssh exit ${SAVE_RC}: ${SAVE_OUT:-no output}"
         fi

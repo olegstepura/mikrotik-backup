@@ -116,8 +116,10 @@ Then uncomment the corresponding lines in `docker-compose.yml` (see [Docker Secr
 
 *(Optional: You can also define `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` for deeper context).*
 
+Supercronic reports only the runs it starts. The `RUN_ON_STARTUP` run happens before Supercronic, so its failure reaches the log and Healthchecks, but not Sentry.
+
 ### ❗ Exit Code
-`backup.sh` exits with **1** when any router fails, after trying all of them: no SSH connection (a changed host key, a removed key), no backup file, or only half of it (the `.backup` or the `.rsc` missing; what arrived is still kept as `bkp_<date>_partial.7z`, outside the retention, the newest `KEEP_LAST_N` of them). A failed download (scp error) discards what arrived, since a file may be cut off. A missing password or empty `MIKROTIK_IPS` also exits 1. That is what makes Supercronic log the job as failed and report it to Sentry. The SSH error is printed, so the log shows why.
+`backup.sh` exits with **1** when any router fails, after trying all of them: no SSH connection (a changed host key, a removed key), no backup file, or only half of it (the `.backup` or the `.rsc` missing; what arrived is still kept as `bkp_<date>_partial.7z`, outside the retention, the newest `KEEP_LAST_N` of them, at least one). A failed download (scp error) discards what arrived, since a file may be cut off. A missing password or empty `MIKROTIK_IPS` also exits 1. That is what makes Supercronic log a scheduled job as failed and report it to Sentry. The SSH error is printed, so the log shows why.
 
 If a router was reset or upgraded and its host key changed, the log shows `Host key verification failed.`. Check the new fingerprint on the router, then remove the old entry: `docker exec mt-backup-runner ssh-keygen -R <IP> -f /ssh/known_hosts`. The next run pins the new key.
 
@@ -128,7 +130,7 @@ Sentry only hears about runs that fail. To also notice runs that never happen (c
 echo "https://hc-ping.com/your-check-uuid" > hc_ping_url.txt
 ```
 
-Every run pings `/start`, then the plain URL on success or `/fail` on any failure, with a one-line summary as the body. A failed ping is reported in the log but never fails the backup. The URL is never printed.
+Every run pings `/start`, then the plain URL on success or `/fail` on any failure, with a one-line summary as the body. A slug URL with a query string (`https://hc-ping.com/<ping-key>/<slug>?create=1`) works too: the suffix goes before the `?`. A failed ping is reported in the log but never fails the backup. The URL is never printed. If `HC_PING_URL_FILE` points to a missing or unreadable file, the log says so on start and on every run.
 
 
 ## 🔐 Docker Secrets Support
