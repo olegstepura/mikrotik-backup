@@ -18,9 +18,12 @@ services:
       # SENTRY INTEGRATION (Daemon mode only)
       # - SENTRY_DSN_FILE=/run/secrets/sentry_dsn
       # - SENTRY_ENVIRONMENT=production
+      # HEALTHCHECKS PING (start, success, fail of every run)
+      # - HC_PING_URL_FILE=/run/secrets/hc_ping_url
     secrets:
       - backup_password
       # - sentry_dsn
+      # - hc_ping_url
     volumes:
       - ./ssh_keys:/ssh
       - ./archives:/backups
@@ -30,3 +33,5 @@ secrets:
     file: ./backup_password.txt
   # sentry_dsn:
   #   file: ./sentry_dsn.txt
+  # hc_ping_url:
+  #   file: ./hc_ping_url.txt

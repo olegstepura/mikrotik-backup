@@ -20,8 +20,16 @@ fi
 # Run immediately on startup if requested
 if [ "${RUN_ON_STARTUP:-false}" = "true" ]; then
     echo "=> RUN_ON_STARTUP=true detected. Executing backup immediately..."
-    /app/backup.sh
-    echo "=> Immediate run completed."
+    # backup.sh exits 1 when a router failed; that must not stop the container (set -e).
+    # The code is kept for run-once mode below.
+    STARTUP_RC=0
+    /app/backup.sh || STARTUP_RC=$?
+    if [ "$STARTUP_RC" -eq 0 ]; then
+        echo "=> Immediate run completed."
+    else
+        # Supercronic did not start this run, so Sentry does not hear about it (Healthchecks does)
+        echo "=> Immediate run failed (see above). Not reported to Sentry. Continuing."
+    fi
 fi
 
 # Schedule or Run-Once logic
@@ -30,6 +38,12 @@ if [ -n "$CRON_SCHEDULE" ]; then
     
     if [ -n "$SENTRY_DSN" ]; then
         echo "=> SENTRY_DSN detected: Job failures will be reported to Sentry"
+    fi
+
+    if [ -n "$HC_PING_URL" ] || { [ -n "$HC_PING_URL_FILE" ] && [ -f "$HC_PING_URL_FILE" ] && [ -r "$HC_PING_URL_FILE" ]; }; then
+        echo "=> Healthchecks ping URL detected: each run pings start, success or fail"
+    elif [ -n "$HC_PING_URL_FILE" ]; then
+        echo "=> WARNING: HC_PING_URL_FILE is set, but $HC_PING_URL_FILE is missing or unreadable: no Healthchecks pings"
     fi
 
     echo "=> Starting in daemon mode using Supercronic..."
@@ -47,7 +61,7 @@ else
         echo "=> No CRON_SCHEDULE detected. Running backup once and exiting..."
         exec /app/backup.sh
     else
-        echo "=> Exiting gracefully."
-        exit 0
+        echo "=> Exiting with the immediate run's result."
+        exit "${STARTUP_RC:-0}"
     fi
 fi
