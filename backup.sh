@@ -49,12 +49,7 @@ if [ ${#IPS[@]} -eq 0 ]; then
     fail_run "MIKROTIK_IPS is empty or not set. Please configure your target IP addresses."
 fi
 
-# Never write an archive without a password
-if [ -z "$ZIP_PASS" ]; then
-    fail_run "BACKUP_PASSWORD (or BACKUP_PASSWORD_FILE) is empty or not set. Refusing to create unencrypted archives."
-fi
-
-# SSH Key Check / Generation
+# SSH Key Check / Generation (before the password check: the first run only makes the key)
 if [ ! -f "$KEY_FILE" ]; then
     echo "=================================================================="
     echo "🔑 INITIAL SETUP: SSH KEY GENERATION"
@@ -76,6 +71,11 @@ if [ ! -f "$KEY_FILE" ]; then
     # Setup step, not an error: exit 0 as before, but no backup was made
     hc_ping /fail "No SSH key yet: generated one, add it to the routers and run again."
     exit 0
+fi
+
+# Never write an archive without a password
+if [ -z "$ZIP_PASS" ]; then
+    fail_run "BACKUP_PASSWORD (or BACKUP_PASSWORD_FILE) is empty or not set. Refusing to create unencrypted archives."
 fi
 
 DATE=$(date +%Y-%m-%d_%H-%M-%S)
@@ -109,17 +109,22 @@ echo "=================================================================="
 
     # If the router complains about the syntax, it is likely v6. Run the v6 export fallback.
     if echo "$EXPORT_OUT" | grep -qi -E "expected end of command|bad command|syntax error"; then
-        ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/export file=${BKP_NAME}" >/dev/null 2>&1
+        EXPORT_OUT=$(ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/export file=${BKP_NAME}" 2>&1)
     fi
 
     sleep 5
 
-    # Pull the files
+    # Pull the files. A non-zero exit can leave a truncated file: then nothing that arrived counts.
     scp "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}:${BKP_NAME}.*" "$DEST_DIR/"
+    SCP_RC=$?
+    if [ "$SCP_RC" -ne 0 ]; then
+        rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc"
+    fi
 
     # Pack whatever arrived (including the text file with the router-level backup password).
-    # A run counts as good only with both the binary backup and the export; a half (say, the
-    # export without the binary) is still kept, but the run fails.
+    # A run counts as good only with both the binary backup and the export. A half (say, the
+    # export without the binary) is kept as <name>_partial.7z, outside the retention below,
+    # and the run fails.
     PARTS=()
     MISSING=()
     for EXT in backup rsc; do
@@ -129,12 +134,14 @@ echo "=================================================================="
             MISSING+=(".${EXT}")
         fi
     done
+    ARCHIVE="${DEST_DIR}/${BKP_NAME}.7z"
+    [ ${#MISSING[@]} -eq 0 ] || ARCHIVE="${DEST_DIR}/${BKP_NAME}_partial.7z"
     PACKED=false
     if [ ${#PARTS[@]} -gt 0 ]; then
-        if 7z a -p"${ZIP_PASS}" -mhe=on "${DEST_DIR}/${BKP_NAME}.7z" "${PARTS[@]}" "${DEST_DIR}/${BKP_NAME}_router_pass.txt" > /dev/null; then
+        if 7z a -p"${ZIP_PASS}" -mhe=on "$ARCHIVE" "${PARTS[@]}" "${DEST_DIR}/${BKP_NAME}_router_pass.txt" > /dev/null; then
             PACKED=true
         else
-            rm -f "${DEST_DIR}/${BKP_NAME}.7z"
+            rm -f "$ARCHIVE"
         fi
     fi
 
@@ -143,10 +150,13 @@ echo "=================================================================="
     rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc" "${DEST_DIR}/${BKP_NAME}_router_pass.txt"
     ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/file remove [find name~\"${BKP_NAME}\"]" >/dev/null 2>&1
 
+    # Partial archives: only the newest KEEP_LAST_N stay
+    ls -1t "$DEST_DIR"/*_partial.7z 2>/dev/null | tail -n +$((KEEP_LAST_N + 1)) | while read -r FILE; do rm -f "$FILE"; done
+
     if [ "$PACKED" = true ] && [ ${#MISSING[@]} -eq 0 ]; then
-        # GFS Retention (only after a complete backup, so halves never push out good archives)
+        # GFS Retention over the complete archives only (partials never take their slots)
         cd "$DEST_DIR" || continue
-        FILES=$(ls -1t *.7z 2>/dev/null)
+        FILES=$(ls -1t *.7z 2>/dev/null | grep -v '_partial\.7z$')
         if [ -n "$FILES" ]; then
             COUNT=0; MONTHS_KEPT=0; declare -A KEPT_MONTHS_MAP
             for FILE in $FILES; do
@@ -163,12 +173,17 @@ echo "=================================================================="
         echo "✅ Done: $R_HOST"
     else
         if [ "$PACKED" = true ]; then
-            echo "❌ ERROR: Incomplete backup of $R_HOST: missing ${MISSING[*]} (kept what arrived in ${BKP_NAME}.7z)."
+            echo "❌ ERROR: Incomplete backup of $R_HOST: missing ${MISSING[*]} (kept what arrived in $(basename "$ARCHIVE"))."
         else
             echo "❌ ERROR: Failed to generate, download or pack files for $R_HOST."
         fi
-        if [ "$SAVE_RC" -ne 0 ]; then
+        # What the router or ssh said. RouterOS may print an error and still exit 0.
+        [ "$SCP_RC" -ne 0 ] && echo "   download: scp exit ${SCP_RC} (files that arrived were discarded)"
+        if [[ " ${MISSING[*]} " == *" .backup "* ]]; then
             echo "   backup save: ssh exit ${SAVE_RC}: ${SAVE_OUT:-no output}"
+        fi
+        if [[ " ${MISSING[*]} " == *" .rsc "* ]]; then
+            echo "   export: ${EXPORT_OUT:-no output}"
         fi
         FAILED+=("$R_HOST")
     fi

@@ -117,7 +117,7 @@ Then uncomment the corresponding lines in `docker-compose.yml` (see [Docker Secr
 *(Optional: You can also define `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` for deeper context).*
 
 ### ❗ Exit Code
-`backup.sh` exits with **1** when any router fails, after trying all of them: no SSH connection (a changed host key, a removed key), no backup file, or only half of it (the `.backup` or the `.rsc` missing; what arrived is still kept as an archive, but does not count for retention). A missing password or empty `MIKROTIK_IPS` also exits 1. That is what makes Supercronic log the job as failed and report it to Sentry. The SSH error is printed, so the log shows why.
+`backup.sh` exits with **1** when any router fails, after trying all of them: no SSH connection (a changed host key, a removed key), no backup file, or only half of it (the `.backup` or the `.rsc` missing; what arrived is still kept as `bkp_<date>_partial.7z`, outside the retention, the newest `KEEP_LAST_N` of them). A failed download (scp error) discards what arrived, since a file may be cut off. A missing password or empty `MIKROTIK_IPS` also exits 1. That is what makes Supercronic log the job as failed and report it to Sentry. The SSH error is printed, so the log shows why.
 
 If a router was reset or upgraded and its host key changed, the log shows `Host key verification failed.`. Check the new fingerprint on the router, then remove the old entry: `docker exec mt-backup-runner ssh-keygen -R <IP> -f /ssh/known_hosts`. The next run pins the new key.
 

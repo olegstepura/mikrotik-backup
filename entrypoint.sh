@@ -20,8 +20,11 @@ fi
 # Run immediately on startup if requested
 if [ "${RUN_ON_STARTUP:-false}" = "true" ]; then
     echo "=> RUN_ON_STARTUP=true detected. Executing backup immediately..."
-    # backup.sh exits 1 when a router failed; that must not stop the container (set -e)
-    if /app/backup.sh; then
+    # backup.sh exits 1 when a router failed; that must not stop the container (set -e).
+    # The code is kept for run-once mode below.
+    STARTUP_RC=0
+    /app/backup.sh || STARTUP_RC=$?
+    if [ "$STARTUP_RC" -eq 0 ]; then
         echo "=> Immediate run completed."
     else
         echo "=> Immediate run failed (see above). Continuing."
@@ -55,7 +58,7 @@ else
         echo "=> No CRON_SCHEDULE detected. Running backup once and exiting..."
         exec /app/backup.sh
     else
-        echo "=> Exiting gracefully."
-        exit 0
+        echo "=> Exiting with the immediate run's result."
+        exit "${STARTUP_RC:-0}"
     fi
 fi
