@@ -20,8 +20,12 @@ fi
 # Run immediately on startup if requested
 if [ "${RUN_ON_STARTUP:-false}" = "true" ]; then
     echo "=> RUN_ON_STARTUP=true detected. Executing backup immediately..."
-    /app/backup.sh
-    echo "=> Immediate run completed."
+    # backup.sh exits 1 when a router failed; that must not stop the container (set -e)
+    if /app/backup.sh; then
+        echo "=> Immediate run completed."
+    else
+        echo "=> Immediate run failed (see above). Continuing."
+    fi
 fi
 
 # Schedule or Run-Once logic
@@ -30,6 +34,10 @@ if [ -n "$CRON_SCHEDULE" ]; then
     
     if [ -n "$SENTRY_DSN" ]; then
         echo "=> SENTRY_DSN detected: Job failures will be reported to Sentry"
+    fi
+
+    if [ -n "$HC_PING_URL" ] || [ -n "$HC_PING_URL_FILE" ]; then
+        echo "=> Healthchecks ping URL detected: each run pings start, success or fail"
     fi
 
     echo "=> Starting in daemon mode using Supercronic..."
