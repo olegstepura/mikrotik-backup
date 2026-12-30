@@ -4,6 +4,7 @@
 SSH_DIR="/ssh"
 KEY_FILE="${SSH_DIR}/id_ed25519"
 PUB_KEY_FILE="${KEY_FILE}.pub"
+RSA_KEY_FILE="${SSH_DIR}/id_rsa"
 KNOWN_HOSTS="${SSH_DIR}/known_hosts"
 BACKUP_ROOT="/backups"
 
@@ -67,6 +68,9 @@ if [ ! -f "$KEY_FILE" ]; then
 
     echo "✅ New SSH key generated!"
     echo ""
+    echo "⚠️  RouterOS 6: do NOT use the commands below. It needs an RSA key and an explicit password,"
+    echo "see \"RouterOS 6\" in the README."
+    echo ""
     echo "⚠️  IMPORTANT: Copy and paste these commands LINE BY LINE into your MikroTik terminal."
     echo "When you run the second command, the router will prompt you to type a password."
     echo "------------------------------------------------------------------"
@@ -90,6 +94,12 @@ DATE=$(date +%Y-%m-%d_%H-%M-%S)
 # No -q: it would also hide "Host key verification failed." and "Permission denied", the
 # usual reasons a router stops backing up. LogLevel=ERROR still drops the warnings.
 SSH_OPTS=(-o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" -i "$KEY_FILE")
+# RouterOS 6 takes no Ed25519 user keys, so an optional RSA key is offered after the Ed25519 one.
+# RouterOS 6 also does not announce rsa-sha2 signatures (no server-sig-algs), and OpenSSH then
+# skips an RSA key unless ssh-rsa is allowed. Routers that announce rsa-sha2 still get that.
+if [ -f "$RSA_KEY_FILE" ]; then
+    SSH_OPTS+=(-i "$RSA_KEY_FILE" -o PubkeyAcceptedAlgorithms=+ssh-rsa)
+fi
 FAILED=()
 
 # Process IP Array
