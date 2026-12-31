@@ -100,6 +100,24 @@ SSH_OPTS=(-o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=accept
 if [ -f "$RSA_KEY_FILE" ]; then
     SSH_OPTS+=(-i "$RSA_KEY_FILE" -o PubkeyAcceptedAlgorithms=+ssh-rsa)
 fi
+
+# Warn when a router lets the backup user in without a key (empty password): the backups work
+# then, so nothing else shows it. Such a login passes either with no authentication at all or with
+# an empty password, so the forced askpass (no output) answers the password prompt with "".
+# Only a warning: the result of the run does not change. ConnectTimeout does not cover a router
+# that goes silent later, so a time limit keeps this check from holding up the rest of the run.
+check_open_login() {
+    local out
+    out=$(SSH_ASKPASS=/bin/true SSH_ASKPASS_REQUIRE=force timeout 30 ssh "${SSH_OPTS[@]}" \
+        -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 \
+        "${R_USER}@$1" ':put "KEYLESS_LOGIN"' 2>&1)
+    if [[ "$out" == *KEYLESS_LOGIN* ]]; then
+        echo "⚠️  SECURITY: $1 lets '${R_USER}' log in over SSH without a key. Set a password for this user on the router."
+    elif [[ "$out" != *"Permission denied"* ]]; then
+        echo "⚠️  Could not check if $1 refuses a login without a key: ${out:-no output}"
+    fi
+}
+
 FAILED=()
 
 # Process IP Array
@@ -171,6 +189,13 @@ echo "=================================================================="
     # on the router's flash night after night)
     rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc" "${DEST_DIR}/${BKP_NAME}_router_pass.txt"
     ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/file remove [find name~\"${BKP_NAME}\"]" >/dev/null 2>&1
+
+    # After the backup, so the refused login cannot get in its way. Skipped only when both the save
+    # (ssh exit 255) and the download failed: the router is then unreachable or refuses the login,
+    # and the error below says so. 255 alone can also be a connection lost after the login.
+    if [ "$SAVE_RC" -ne 255 ] || [ "$SCP_RC" -eq 0 ]; then
+        check_open_login "$R_HOST"
+    fi
 
     # Partial archives: only the newest KEEP_LAST_N stay, and at least one, so KEEP_LAST_N=0
     # never deletes the partial this run just wrote
