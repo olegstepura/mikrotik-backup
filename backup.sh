@@ -4,6 +4,7 @@
 SSH_DIR="/ssh"
 KEY_FILE="${SSH_DIR}/id_ed25519"
 PUB_KEY_FILE="${KEY_FILE}.pub"
+RSA_KEY_FILE="${SSH_DIR}/id_rsa"
 KNOWN_HOSTS="${SSH_DIR}/known_hosts"
 BACKUP_ROOT="/backups"
 
@@ -67,6 +68,9 @@ if [ ! -f "$KEY_FILE" ]; then
 
     echo "✅ New SSH key generated!"
     echo ""
+    echo "⚠️  RouterOS 6: do NOT use the commands below. It needs an RSA key and an explicit password,"
+    echo "see \"RouterOS 6\" in the README."
+    echo ""
     echo "⚠️  IMPORTANT: Copy and paste these commands LINE BY LINE into your MikroTik terminal."
     echo "When you run the second command, the router will prompt you to type a password."
     echo "------------------------------------------------------------------"
@@ -90,6 +94,30 @@ DATE=$(date +%Y-%m-%d_%H-%M-%S)
 # No -q: it would also hide "Host key verification failed." and "Permission denied", the
 # usual reasons a router stops backing up. LogLevel=ERROR still drops the warnings.
 SSH_OPTS=(-o LogLevel=ERROR -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN_HOSTS" -i "$KEY_FILE")
+# RouterOS 6 takes no Ed25519 user keys, so an optional RSA key is offered after the Ed25519 one.
+# RouterOS 6 also does not announce rsa-sha2 signatures (no server-sig-algs), and OpenSSH then
+# skips an RSA key unless ssh-rsa is allowed. Routers that announce rsa-sha2 still get that.
+if [ -f "$RSA_KEY_FILE" ]; then
+    SSH_OPTS+=(-i "$RSA_KEY_FILE" -o PubkeyAcceptedAlgorithms=+ssh-rsa)
+fi
+
+# Warn when a router lets the backup user in without a key (empty password): the backups work
+# then, so nothing else shows it. Such a login passes either with no authentication at all or with
+# an empty password, so the forced askpass (no output) answers the password prompt with "".
+# Only a warning: the result of the run does not change. ConnectTimeout does not cover a router
+# that goes silent later, so a time limit keeps this check from holding up the rest of the run.
+check_open_login() {
+    local out
+    out=$(SSH_ASKPASS=/bin/true SSH_ASKPASS_REQUIRE=force timeout 30 ssh "${SSH_OPTS[@]}" \
+        -o PubkeyAuthentication=no -o PreferredAuthentications=password -o NumberOfPasswordPrompts=1 \
+        "${R_USER}@$1" ':put "KEYLESS_LOGIN"' 2>&1)
+    if [[ "$out" == *KEYLESS_LOGIN* ]]; then
+        echo "⚠️  SECURITY: $1 lets '${R_USER}' log in over SSH without a key. Set a password for this user on the router."
+    elif [[ "$out" != *"Permission denied"* ]]; then
+        echo "⚠️  Could not check if $1 refuses a login without a key: ${out:-no output}"
+    fi
+}
+
 FAILED=()
 
 # Process IP Array
@@ -161,6 +189,13 @@ echo "=================================================================="
     # on the router's flash night after night)
     rm -f "${DEST_DIR}/${BKP_NAME}.backup" "${DEST_DIR}/${BKP_NAME}.rsc" "${DEST_DIR}/${BKP_NAME}_router_pass.txt"
     ssh "${SSH_OPTS[@]}" "${R_USER}@${R_HOST}" "/file remove [find name~\"${BKP_NAME}\"]" >/dev/null 2>&1
+
+    # After the backup, so the refused login cannot get in its way. Skipped only when both the save
+    # (ssh exit 255) and the download failed: the router is then unreachable or refuses the login,
+    # and the error below says so. 255 alone can also be a connection lost after the login.
+    if [ "$SAVE_RC" -ne 255 ] || [ "$SCP_RC" -eq 0 ]; then
+        check_open_login "$R_HOST"
+    fi
 
     # Partial archives: only the newest KEEP_LAST_N stay, and at least one, so KEEP_LAST_N=0
     # never deletes the partial this run just wrote

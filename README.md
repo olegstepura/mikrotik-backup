@@ -4,7 +4,7 @@ A lightweight, high-security "Pull" backup system for MikroTik devices. Seamless
 
 ## 💡 The Concept
 * **Pull-based**: The server initiates the connection, keeping the routers secure from pushing malicious payloads.
-* **Modern Key-Based Auth**: Uses Ed25519 SSH keys with strict Trust-On-First-Use (TOFU) host verification.
+* **Modern Key-Based Auth**: Uses Ed25519 SSH keys (plus an optional RSA key for RouterOS 6) with strict Trust-On-First-Use (TOFU) host verification.
 * **Double Secure**: Binary `.backup` files are secured natively on the router with a temporary, random password before download.
 * **Encrypted at Rest**: Both the `.backup` and plaintext `.rsc` config are combined into an AES-256 encrypted 7-Zip archive.
 
@@ -42,6 +42,55 @@ When you run the second command, the router will securely prompt you to create a
 ```
 
 **No files to upload, no dragging and dropping.** The key is injected directly into the router's configuration.
+
+#### RouterOS 6
+
+RouterOS 6 does not accept Ed25519 user keys. It needs an RSA key and a few different commands.
+
+Update the router to the latest 6.49.x first. An older version may have only an `ssh-rsa` (SHA-1) host key, which the SSH client in the container refuses with `no matching host key type found`.
+
+> ⚠️ Set the password explicitly. If the `backup` user has an empty password, RouterOS 6 lets anyone log in as `backup` over SSH with no key and no password. The backups still work, and only a `SECURITY` warning in the log shows the problem.
+
+1. Create the RSA key next to the Ed25519 one and print its public part:
+
+   ```bash
+   docker-compose run --rm mikrotik-backup ssh-keygen -t rsa -b 4096 -N "" -f /ssh/id_rsa
+   docker-compose run --rm mikrotik-backup cat /ssh/id_rsa.pub
+   ```
+
+   If `/ssh/id_rsa` exists, every run offers it after the Ed25519 key, so one container can back up RouterOS 6 and 7 routers.
+
+2. Save the public key as `id_rsa.pub` and upload it to the router (WinBox: **Files**).
+
+3. Create the user with a long random password and import the key. Use only letters and digits in the password (for example from `openssl rand -hex 24`): `$`, `"` and `\` have a special meaning inside RouterOS quotes, so the router could store a different password.
+
+   ```routeros
+   /user group add name=backup-group policy=ssh,read,write,ftp,sensitive,test,password,policy;
+   /user add name=backup group=backup-group comment="Backup Bot" password="<long random password>";
+   /user ssh-keys import user=backup public-key-file=id_rsa.pub;
+   ```
+
+   If the `backup` user already exists, do not add it again. Import the key, then set the password:
+
+   ```routeros
+   /user ssh-keys import user=backup public-key-file=id_rsa.pub;
+   /user set backup password="<long random password>";
+   ```
+
+4. Check that a login without a key is refused:
+
+   ```bash
+   docker-compose run --rm -e SSH_ASKPASS=/bin/true -e SSH_ASKPASS_REQUIRE=force mikrotik-backup \
+     ssh -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 \
+     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/ssh/known_hosts \
+     backup@192.168.88.1 "/system identity print"
+   ```
+
+   The two `SSH_ASKPASS` variables answer a password prompt with an empty password. The last line must contain `Permission denied`. If the command prints the router's name, the password is empty. Any other error (timeout, host key) means that the check did not get as far as the login.
+
+   Every backup run repeats this check on all routers, RouterOS 7 included. If a router lets the user in without a key, the log shows a `SECURITY` warning, but the run does not fail. On a router that refuses, the check can leave one failed login per run in the router's log.
+
+RouterOS 6 does not announce support for SHA-2 signatures, so the script allows the older `ssh-rsa` (SHA-1) signature for the login when the RSA key exists. Routers that announce SHA-2 still use it.
 
 ### 3. Verification
 Run the container again to perform the first backup:
